@@ -5,7 +5,7 @@ import { AdbScrcpyClient, AdbScrcpyOptionsLatest } from "@yume-chan/adb-scrcpy";
 import { Int16PcmPlayer } from "@yume-chan/pcm-player";
 import {
   AndroidKeyCode, AndroidKeyEventAction, AndroidKeyEventMeta, AndroidMotionEventAction,
-  AndroidScreenPowerMode, DefaultServerPath, ScrcpyPointerId,
+  AndroidScreenPowerMode, DefaultServerPath, ScrcpyNewDisplay, ScrcpyPointerId,
 } from "@yume-chan/scrcpy";
 import { WebCodecsVideoDecoder, WebGLVideoFrameRenderer } from "@yume-chan/scrcpy-decoder-webcodecs";
 import { ReadableStream, WritableStream } from "@yume-chan/stream-extra";
@@ -19,6 +19,8 @@ const canvas = $<HTMLCanvasElement>("screen");
 const btnConnect = $<HTMLButtonElement>("connect");
 const btnPlay = $<HTMLButtonElement>("play");
 const chkScreenOff = $<HTMLInputElement>("screenoff");
+const btnImport = $<HTMLButtonElement>("import");
+const chkAddons = $<HTMLInputElement>("addons");
 const status = (s: string) => ($("status").textContent = s);
 
 const manager = AdbDaemonWebUsbDeviceManager.BROWSER;
@@ -49,6 +51,9 @@ async function connect(device: AdbDaemonWebUsbDevice) {
       videoBitRate: Number(params.get("bitrate") ?? 16) * 1_000_000,
       maxFps: Number(params.get("fps") ?? 60),
       maxSize: Number(params.get("size") ?? 0),
+      // PC mode: the game gets its own 16:9 (monitor-shaped) display instead of the phone's screen. The PC fork of
+      // WoW Forever sees that display and switches to the PC interface. ?mirror=1 shows the phone's screen instead.
+      ...(params.has("mirror") ? {} : { newDisplay: new ScrcpyNewDisplay(...pcDisplaySize(), 240), vdSystemDecorations: false, vdDestroyContent: false }),
       audio: true,
       audioCodec: "raw",
       stayAwake: true,
@@ -69,11 +74,13 @@ async function connect(device: AdbDaemonWebUsbDevice) {
       })).catch(() => {});
     }
 
-    await client.controller!.startApp(APP);
+    // Restart so the game starts on (and configures itself for) the stream's display.
+    await client.controller!.startApp(APP, { forceStop: true });
     if (chkScreenOff.checked) setTimeout(() => client?.controller?.setScreenPowerMode(AndroidScreenPowerMode.Off), 1500);
 
     document.body.classList.add("streaming");
     btnPlay.disabled = false;
+    btnImport.disabled = false;
     btnConnect.disabled = true;
     status(`Streaming ${device.name}. Click Play fullscreen (or the picture) to start sound and capture keys.`);
     void client.exited.then(() => cleanup("Stream ended. Reconnect the phone or click Connect phone."));
@@ -96,6 +103,7 @@ async function cleanup(msg: string) {
   await player?.stop().catch(() => {}); player = undefined;
   document.body.classList.remove("streaming", "playing");
   btnPlay.disabled = true;
+  btnImport.disabled = true;
   btnConnect.disabled = false;
   status(msg);
 }
@@ -175,7 +183,82 @@ window.addEventListener("blur", () => {
   pressed.clear();
 });
 
+function pcDisplaySize(): [number, number] {
+  const [w, h] = (params.get("vd") ?? "").split("x").map(Number);
+  if (w > 0 && h > 0) return [w, h];
+  const aspect = Math.max(screen.width, screen.height) / Math.min(screen.width, screen.height);
+  return [Math.round((1080 * aspect) / 8) * 8, 1080];
+}
+
+// ---- Copy the UI (action bars, keybinds, macros, add-on settings, UI scale) from the PC's own WoW install ----
+const shell = (cmd: string) => adb!.subprocess.noneProtocol.spawnWaitText(cmd);
+const bytesStream = (b: Uint8Array) => new ReadableStream<Uint8Array>({ start(c) { c.enqueue(b); c.close(); } });
+
+async function phoneGameRoot() {
+  const found = await shell(
+    `for d in '/storage/emulated/0/WoW Forever' /storage/*/'WoW Forever'; do [ -d "$d/_forever_" ] && echo "$d" && break; done;` +
+    ` find /storage/emulated/0 -maxdepth 3 -type d -name _forever_ 2>/dev/null | head -n 1 | sed 's#/_forever_$##'`);
+  return found.split("\n").map((l) => l.trim()).find(Boolean);
+}
+
+async function* walk(dir: any, prefix = ""): AsyncGenerator<[string, File]> {
+  for await (const [name, handle] of dir.entries()) {
+    if (handle.kind === "file") yield [prefix + name, await handle.getFile()];
+    else yield* walk(handle, `${prefix}${name}/`);
+  }
+}
+
+async function importFromPc() {
+  const picker = (window as any).showDirectoryPicker;
+  if (!adb || !picker) return;
+  let dir: any;
+  try { dir = await picker({ id: "wow-pc", mode: "read" }); } catch { return; }
+  try {
+    if (dir.name !== "_forever_") dir = await dir.getDirectoryHandle("_forever_");
+    const wtf = await dir.getDirectoryHandle("WTF");
+    const account = await wtf.getDirectoryHandle("Account");
+    const root = await phoneGameRoot();
+    if (!root || root.includes("'")) throw new Error("couldn't find the WoW Forever folder on the phone");
+    const remote = `${root}/_forever_`;
+    btnImport.disabled = true;
+    status("Closing the game on the phone…");
+    await shell(`am force-stop ${APP}`);
+    await shell(`cd '${remote}/WTF' && [ -d Account ] && cp -r Account Account.backup-$(date +%Y%m%d-%H%M%S)`);
+
+    const sync = await adb.sync();
+    let n = 0;
+    const put = async (path: string, data: Uint8Array) => {
+      await sync.write({ filename: path, file: bytesStream(data) });
+      if (++n % 25 === 0) status(`Copying from PC… ${n} files`);
+    };
+    try {
+      // UI scale lives in the PC's Config.wtf; the phone app applies it to PC mode only.
+      const cfg = await (await (await wtf.getFileHandle("Config.wtf")).getFile()).text();
+      const ui = cfg.split(/\r?\n/).filter((l: string) => /^SET (uiScale|useUiScale) /i.test(l));
+      if (ui.length) await put(`${remote}/WTF/wowforever-pc-import.cvars`, new TextEncoder().encode(ui.join("\n") + "\n"));
+    } catch {}
+    for await (const [path, file] of walk(account)) {
+      await put(`${remote}/WTF/Account/${path}`, new Uint8Array(await file.arrayBuffer()));
+    }
+    if (chkAddons.checked) {
+      const addons = await (await dir.getDirectoryHandle("Interface")).getDirectoryHandle("AddOns");
+      for await (const [path, file] of walk(addons)) {
+        await put(`${remote}/Interface/AddOns/${path}`, new Uint8Array(await file.arrayBuffer()));
+      }
+    }
+    await sync.dispose();
+    await client?.controller?.startApp(APP, { forceStop: true });
+    status(`Copied ${n} files from the PC (the phone's old settings are kept in WTF/Account.backup-…). Restarting the game.`);
+  } catch (e) {
+    console.error(e);
+    status(`Copy failed: ${(e as Error).message}. Pick the PC's World of Warcraft\\_forever_ folder.`);
+  } finally {
+    btnImport.disabled = !client;
+  }
+}
+
 // ---- UI + auto-connect ----
+btnImport.addEventListener("click", () => void importFromPc());
 chkScreenOff.addEventListener("change", () => {
   try { localStorage.setItem("screenoff", chkScreenOff.checked ? "1" : "0"); } catch {}
   void client?.controller?.setScreenPowerMode(chkScreenOff.checked ? AndroidScreenPowerMode.Off : AndroidScreenPowerMode.Normal);

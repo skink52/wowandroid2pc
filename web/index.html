@@ -23,12 +23,15 @@
   <button id="connect">Connect phone</button>
   <button id="play" disabled>Play fullscreen</button>
   <label><input type="checkbox" id="screenoff"> Phone screen off</label>
+  <button id="import" disabled title="Copies action bars, keybinds, macros, add-on settings and UI scale from your PC's WoW Forever install">Copy UI from PC</button>
+  <label><input type="checkbox" id="addons"> incl. add-ons</label>
   <span id="status">Plug in the phone, then click Connect phone.</span>
 </div>
 <div id="help"><div>
   <b>First time on this PC:</b> click <i>Connect phone</i>, pick the phone, then tap <i>Allow</i> on the phone (turn Auto Blocker off first).<br>
   After that, keep this page open (or bookmarked): it connects by itself whenever the phone is plugged in; just tap <i>Allow</i> on the phone.<br>
-  In fullscreen, hold <b>Esc</b> to leave. Requires Chrome or Edge.
+  <b>Copy UI from PC</b> copies your action bars, keybinds, macros and UI scale from this PC's WoW Forever install: pick its <i>World of Warcraft\_forever_</i> folder.<br>
+  In fullscreen, hold <b>Esc</b> to leave. Requires Chrome or Edge, and the PC edition of WoW Forever on the phone.
 </div></div>
 <canvas id="screen" tabindex="0"></canvas>
 <script type="module" src="./src/main.ts"></script>
