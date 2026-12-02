@@ -146,16 +146,36 @@ async function createHidMouse() {
   if (!uhidMouse || !client?.controller) return;
   await client.controller.uHidCreate({ id: MOUSE_ID, vendorId: 0, productId: 0, name: "scrcpy", data: MOUSE_DESCRIPTOR });
 }
+// Every report waits for the phone over USB, and the mouse reports far faster than that, so sending each one would
+// pile up a growing backlog (input delay). Instead only one report is in flight: movement made meanwhile is added
+// up into the next one. A button change starts a new report, so no click is ever merged away.
+type Report = { buttons: number; dx: number; dy: number; wheel: number };
+const reports: Report[] = [];
+let sending = false;
 function hidReport(dx: number, dy: number, wheel = 0) {
-  const c = client?.controller;
-  if (!c) return;
-  // Signed bytes: split large moves into several reports. DOM button bits match HID's (left, right, middle, back, forward).
-  do {
-    const x = Math.max(-127, Math.min(127, dx)), y = Math.max(-127, Math.min(127, dy));
-    dx -= x; dy -= y;
-    void c.uHidInput({ id: MOUSE_ID, data: new Uint8Array([hidButtons & 0x1f, x & 0xff, y & 0xff, wheel & 0xff]) });
-    wheel = 0;
-  } while (dx || dy);
+  const last = reports[reports.length - 1];
+  if (last && last.buttons === hidButtons) { last.dx += dx; last.dy += dy; last.wheel += wheel; }
+  else reports.push({ buttons: hidButtons, dx, dy, wheel });
+  if (!sending) void flushReports();
+}
+async function flushReports() {
+  sending = true;
+  try {
+    let r: Report | undefined;
+    while ((r = reports.shift()) && client?.controller) {
+      // Signed bytes: split big moves. DOM button bits match HID's (left, right, middle, back, forward).
+      do {
+        const clamp = (v: number) => Math.max(-127, Math.min(127, v));
+        const x = clamp(r.dx), y = clamp(r.dy), w = clamp(r.wheel);
+        r.dx -= x; r.dy -= y; r.wheel -= w;
+        await client.controller.uHidInput({ id: MOUSE_ID, data: new Uint8Array([r.buttons & 0x1f, x & 0xff, y & 0xff, w & 0xff]) });
+      } while (r.dx || r.dy || r.wheel);
+    }
+  } catch {
+    reports.length = 0;
+  } finally {
+    sending = false;
+  }
 }
 const locked = () => document.pointerLockElement === canvas;
 function lockPointer() {
