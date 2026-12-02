@@ -74,6 +74,8 @@ async function connect(device: AdbDaemonWebUsbDevice) {
       })).catch(() => {});
     }
 
+    // The mouse must exist before the game starts: the game looks for a real mouse when it launches.
+    await createHidMouse();
     // Restart so the game starts on (and configures itself for) the stream's display.
     await client.controller!.startApp(APP, { forceStop: true });
     if (chkScreenOff.checked) setTimeout(() => client?.controller?.setScreenPowerMode(AndroidScreenPowerMode.Off), 1500);
@@ -82,7 +84,7 @@ async function connect(device: AdbDaemonWebUsbDevice) {
     btnPlay.disabled = false;
     btnImport.disabled = false;
     btnConnect.disabled = true;
-    status(`Streaming ${device.name}. Click Play fullscreen (or the picture) to start sound and capture keys.`);
+    status(`Streaming ${device.name}. Click Play fullscreen (or the picture) to start sound and grab the mouse and keys.`);
     void client.exited.then(() => cleanup("Stream ended. Reconnect the phone or click Connect phone."));
   } catch (e) {
     console.error(e);
@@ -116,6 +118,7 @@ async function play() {
     await (navigator as any).keyboard?.lock?.();
   } catch {}
   canvas.focus();
+  lockPointer();
 }
 
 document.addEventListener("fullscreenchange", () => {
@@ -123,7 +126,45 @@ document.addEventListener("fullscreenchange", () => {
   if (!document.fullscreenElement) (navigator as any).keyboard?.unlock?.();
 });
 
-// ---- Mouse: forwarded as a real Android mouse (all buttons go to the game; right click is NOT Back) ----
+// ---- Mouse ----
+// Default: a virtual USB mouse on the phone (scrcpy UHID). WoW Forever only takes mouse input from a real mouse, which
+// it captures and reads as relative movement, so this behaves exactly like plugging a mouse into the phone (camera
+// turning with right-drag included). The PC cursor is locked to the picture while playing; Esc releases it.
+// ?mouse=sdk sends absolute pointer events instead (works in Android apps, not in the game).
+const MOUSE_ID = 2;
+const uhidMouse = params.get("mouse") !== "sdk";
+// scrcpy's mouse report descriptor: 5 buttons, X, Y and wheel as signed bytes.
+const MOUSE_DESCRIPTOR = new Uint8Array([
+  0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00,
+  0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x81, 0x02,
+  0x95, 0x01, 0x75, 0x03, 0x81, 0x01,
+  0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06,
+  0xc0, 0xc0,
+]);
+let hidButtons = 0;
+async function createHidMouse() {
+  if (!uhidMouse || !client?.controller) return;
+  await client.controller.uHidCreate({ id: MOUSE_ID, vendorId: 0, productId: 0, name: "scrcpy", data: MOUSE_DESCRIPTOR });
+}
+function hidReport(dx: number, dy: number, wheel = 0) {
+  const c = client?.controller;
+  if (!c) return;
+  // Signed bytes: split large moves into several reports. DOM button bits match HID's (left, right, middle, back, forward).
+  do {
+    const x = Math.max(-127, Math.min(127, dx)), y = Math.max(-127, Math.min(127, dy));
+    dx -= x; dy -= y;
+    void c.uHidInput({ id: MOUSE_ID, data: new Uint8Array([hidButtons & 0x1f, x & 0xff, y & 0xff, wheel & 0xff]) });
+    wheel = 0;
+  } while (dx || dy);
+}
+const locked = () => document.pointerLockElement === canvas;
+function lockPointer() {
+  if (!uhidMouse || locked()) return;
+  // unadjustedMovement: raw mouse movement without the OS's pointer acceleration, like a game on the PC.
+  const c = canvas as any;
+  void Promise.resolve(c.requestPointerLock({ unadjustedMovement: true })).catch(() => c.requestPointerLock());
+}
+
 function point(e: MouseEvent) {
   const r = canvas.getBoundingClientRect();
   const s = Math.min(r.width / vw, r.height / vh);
@@ -131,7 +172,7 @@ function point(e: MouseEvent) {
   const y = (e.clientY - r.top - (r.height - vh * s) / 2) / s;
   return { pointerX: Math.max(0, Math.min(vw, x)), pointerY: Math.max(0, Math.min(vh, y)), videoWidth: vw, videoHeight: vh };
 }
-const BTN = [1, 4, 2, 8, 16]; // DOM button index -> Android button bit (DOM e.buttons bits already match Android)
+const BTN = [1, 4, 2, 8, 16]; // DOM button index -> Android button bit
 function touch(e: MouseEvent, action: AndroidMotionEventAction, actionButton = 0) {
   if (!client?.controller || !vw) return;
   void client.controller.injectTouch({
@@ -142,15 +183,28 @@ function touch(e: MouseEvent, action: AndroidMotionEventAction, actionButton = 0
 canvas.addEventListener("mousedown", (e) => {
   e.preventDefault(); canvas.focus();
   if (!document.body.classList.contains("playing") && !player) { void play(); }
-  touch(e, AndroidMotionEventAction.Down, BTN[e.button] ?? 0);
+  if (!uhidMouse) return touch(e, AndroidMotionEventAction.Down, BTN[e.button] ?? 0);
+  if (!locked()) return lockPointer(); // the first click only grabs the mouse
+  hidButtons = e.buttons; hidReport(0, 0);
 });
-window.addEventListener("mouseup", (e) => { if (client) touch(e, AndroidMotionEventAction.Up, BTN[e.button] ?? 0); });
-canvas.addEventListener("mousemove", (e) => touch(e, e.buttons ? AndroidMotionEventAction.Move : AndroidMotionEventAction.HoverMove));
+window.addEventListener("mouseup", (e) => {
+  if (!client) return;
+  if (!uhidMouse) return touch(e, AndroidMotionEventAction.Up, BTN[e.button] ?? 0);
+  if (locked() || hidButtons) { hidButtons = e.buttons; hidReport(0, 0); }
+});
+canvas.addEventListener("mousemove", (e) => {
+  if (!uhidMouse) return touch(e, e.buttons ? AndroidMotionEventAction.Move : AndroidMotionEventAction.HoverMove);
+  if (locked() && (e.movementX || e.movementY)) hidReport(e.movementX, e.movementY);
+});
+document.addEventListener("pointerlockchange", () => {
+  if (!locked() && hidButtons) { hidButtons = 0; hidReport(0, 0); } // don't leave a button held down
+});
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 canvas.addEventListener("auxclick", (e) => e.preventDefault());
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
   if (!client?.controller || !vw) return;
+  if (uhidMouse) { if (locked() && e.deltaY) hidReport(0, 0, e.deltaY < 0 ? 1 : -1); return; }
   const k = e.deltaMode === 0 ? 1 / 100 : 1;
   const clamp = (v: number) => Math.max(-1, Math.min(1, v));
   void client.controller.injectScroll({ ...point(e), scrollX: clamp(-e.deltaX * k), scrollY: clamp(-e.deltaY * k), buttons: e.buttons });
