@@ -33,7 +33,9 @@ let player: Int16PcmPlayer | undefined;
 let vw = 0, vh = 0;
 let busy = false;
 
-try { chkScreenOff.checked = localStorage.getItem("screenoff") === "1"; } catch {}
+// PC mode: the phone's own screen shows nothing useful, so it is off by default (less heat and battery).
+chkScreenOff.checked = !params.has("mirror");
+try { const v = localStorage.getItem("screenoff"); if (v !== null) chkScreenOff.checked = v === "1"; } catch {}
 
 async function connect(device: AdbDaemonWebUsbDevice) {
   if (busy || client) return;
