@@ -7,7 +7,9 @@ The page gives the game its own monitor-shaped (16:9) screen on the phone instea
 
 To get the PC interface, install the **PC edition** of the app from [skink52/wow-forever-android-to-pc releases](https://github.com/skink52/wow-forever-android-to-pc/releases/latest). On that screen it turns off WoW's gamepad interface, the on-screen controls and the FPS overlay. It keeps separate UI settings for PC and phone play, so playing on the phone still gets the handheld setup. It is signed with a different key from the official app, so uninstall the official one first. Your game files stay; you sign in again.
 
-**Copy UI from PC** copies your action bars, keybinds, macros, add-on settings and UI scale from the PC's own WoW Forever install. Pick its `World of Warcraft\_forever_` folder; tick *incl. add-ons* to copy add-ons too. The phone's old settings are kept in `WTF/Account.backup-…`. Add `?mirror=1` to the URL to mirror the phone's screen instead.
+Your action bars, keybinds and macros come from Blizzard's servers when you log in, so the phone matches your PC install with nothing to copy, from any PC. The app keeps the game's server-sync settings switched on.
+
+**Copy UI from PC** (optional) copies only what Blizzard doesn't sync: add-ons (tick *incl. add-ons*), their settings, and UI scale. Pick the PC's `World of Warcraft\_forever_` folder; the phone's old settings are kept in `WTF/Account.backup-…`. Add `?mirror=1` to the URL to mirror the phone's screen instead.
 
 ## Phone (one-time)
 1. Settings → About phone → Software information → tap **Build number** 7 times.
