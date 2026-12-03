@@ -50,7 +50,7 @@ async function connect(device: AdbDaemonWebUsbDevice) {
     await AdbScrcpyClient.pushServer(adb, new ReadableStream({ start(c) { c.enqueue(bin); c.close(); } }));
     const options = new AdbScrcpyOptionsLatest({
       videoCodec: (params.get("codec") as "h264" | "h265" | "av1") ?? "h264",
-      videoBitRate: Number(params.get("bitrate") ?? 16) * 1_000_000,
+      videoBitRate: Number(params.get("bitrate") ?? 8) * 1_000_000,
       maxFps: Number(params.get("fps") ?? 60),
       maxSize: Number(params.get("size") ?? 0),
       // PC mode: the game gets its own 16:9 (monitor-shaped) display instead of the phone's screen. The PC fork of

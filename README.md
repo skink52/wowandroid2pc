@@ -26,7 +26,7 @@ Your action bars, keybinds and macros come from Blizzard's servers when you log 
 
 After the first time, the browser remembers the phone, so with the page open it connects by itself when the phone is plugged in. You still tap Allow on the phone each time.
 
-Options are set in the URL: `?vd=2560x1440` (PC-mode screen size, default 1080p shaped like your monitor), `?codec=h265`, `?bitrate=24` (in Mbit/s), `?fps=60`, `?size=1920` (largest dimension in pixels).
+Options are set in the URL: `?vd=2560x1440` (PC-mode screen size, default 1080p shaped like your monitor), `?codec=h265`, `?bitrate=16` (in Mbit/s, default 8), `?fps=60`, `?size=1920` (largest dimension in pixels).
 
 ## Troubleshooting
 - **"Phone is busy"**: another ADB program on the PC (adb, scrcpy, Android Studio, another tab) is holding the phone. Close it.
