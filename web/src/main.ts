@@ -8,7 +8,8 @@ import {
   AndroidScreenPowerMode, DefaultServerPath, ScrcpyNewDisplay, ScrcpyPointerId,
 } from "@yume-chan/scrcpy";
 import { WebCodecsVideoDecoder, WebGLVideoFrameRenderer } from "@yume-chan/scrcpy-decoder-webcodecs";
-import { ReadableStream, WritableStream } from "@yume-chan/stream-extra";
+import type { ScrcpyMediaStreamPacket } from "@yume-chan/scrcpy";
+import { ReadableStream, TransformStream, WritableStream } from "@yume-chan/stream-extra";
 import serverUrl from "./server.bin?url";
 
 const APP = "app.wowforever";
@@ -67,7 +68,7 @@ async function connect(device: AdbDaemonWebUsbDevice) {
     const video = await client.videoStream;
     const decoder = new WebCodecsVideoDecoder({ codec: video.metadata.codec, renderer: new WebGLVideoFrameRenderer(canvas) });
     decoder.sizeChanged(({ width, height }) => { vw = width; vh = height; });
-    void video.stream.pipeTo(decoder.writable).catch(() => {});
+    void video.stream.pipeThrough(lagGuard(decoder)).pipeTo(decoder.writable).catch(() => {});
 
     const audio = await client.audioStream;
     if (audio?.type === "success") {
@@ -244,11 +245,15 @@ function meta(e: KeyboardEvent) {
   if (e.getModifierState("NumLock")) m |= AndroidKeyEventMeta.NumLock;
   return m as AndroidKeyEventMeta;
 }
+const keyRepeat = params.has("keyrepeat");
 function key(e: KeyboardEvent, action: AndroidKeyEventAction) {
   if (!client?.controller || !document.body.classList.contains("streaming")) return;
   const code = (AndroidKeyCode as Record<string, number>)[e.code];
   if (code === undefined) return;
   e.preventDefault();
+  // Held keys are already held in the game; auto-repeat only floods the phone with events that queue up
+  // (you let go of W and keep running). ?keyrepeat=1 sends them anyway.
+  if (e.repeat && !keyRepeat) return;
   if (action === AndroidKeyEventAction.Down) pressed.add(code); else pressed.delete(code);
   void client.controller.injectKeyCode({ action, keyCode: code as AndroidKeyCode, repeat: e.repeat ? 1 : 0, metaState: meta(e) });
 }
@@ -258,6 +263,31 @@ window.addEventListener("blur", () => {
   for (const code of pressed) void client?.controller?.injectKeyCode({ action: AndroidKeyEventAction.Up, keyCode: code as AndroidKeyCode, repeat: 0, metaState: 0 as AndroidKeyEventMeta });
   pressed.clear();
 });
+
+// When the picture falls behind (the phone or this PC can't keep up for a moment), everything starts to look
+// "queued". Ask the phone for a fresh keyframe: the decoder then drops its backlog and the picture is live again.
+function lagGuard(decoder: WebCodecsVideoDecoder) {
+  let lagFloor = Infinity, fed = 0, outBase = 0, lastReset = 0;
+  const outputs = () => decoder.framesRendered + decoder.framesSkipped;
+  return new TransformStream<ScrcpyMediaStreamPacket, ScrcpyMediaStreamPacket>({
+    transform(p, c) {
+      c.enqueue(p);
+      if (p.type !== "data") return;
+      const now = performance.now();
+      if (p.keyframe) { fed = 0; outBase = outputs(); }
+      fed++;
+      // Arrival delay relative to the best seen so far: grows when frames pile up on the phone or the cable.
+      const lag = p.pts === undefined ? 0 : now - Number(p.pts) / 1000;
+      lagFloor = Math.min(lagFloor, lag);
+      // Frames handed to the decoder that haven't come out yet (only counts while the page is drawing).
+      const backlog = document.visibilityState === "visible" ? fed - (outputs() - outBase) : 0;
+      if ((lag - lagFloor > 150 || backlog > 10) && now - lastReset > 2000) {
+        lastReset = now;
+        void client?.controller?.resetVideo();
+      }
+    },
+  });
+}
 
 function pcDisplaySize(): [number, number] {
   const [w, h] = (params.get("vd") ?? "").split("x").map(Number);
